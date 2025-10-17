@@ -5,7 +5,6 @@ from abc import ABC, abstractmethod
 from typing import Optional
 
 from playwright.sync_api import sync_playwright, BrowserContext, Page
-from app.core.config_manager import is_headless, SCREENSHOT_DIR
 
 PROFILE_DIR = "db/playwright_profile"
 
@@ -25,6 +24,7 @@ class BaseTask(ABC):
 
     def _setup_browser(self):
         """ブラウザコンテキストをセットアップする"""
+        from .config_manager import is_headless
         headless_mode = is_headless()
         logging.info(f"Playwright ヘッドレスモード: {headless_mode}")
 
@@ -102,6 +102,7 @@ class BaseTask(ABC):
     def _take_screenshot_on_error(self, prefix: str = "error"):
         """エラー発生時にスクリーンショットを保存する"""
         if self.page:
+            from .config_manager import SCREENSHOT_DIR
             try:
                 os.makedirs(SCREENSHOT_DIR, exist_ok=True)
                 timestamp = time.strftime("%Y%m%d-%H%M%S")

@@ -4,7 +4,6 @@ import os
 import time
 import re
 from app.core.base_task import BaseTask
-from .create_caption import extract_json_from_text, clean_raw_json, fix_indentation, TimeoutError
 
 THANK_YOU_PROMPT_FILE = "app/prompts/thank_you_prompt.txt"
 DEBUG_DIR = "db/debug"
@@ -287,6 +286,25 @@ class GenerateThankYouMessageTask(BaseTask):
         except Exception as e:
             logging.error(f"お礼文の生成中にエラーが発生しました: {e}", exc_info=True)
             raise
+
+# --- create_caption.py から移動してきた補助関数 ---
+def extract_json_from_text(text: str) -> str:
+    """テキストからJSON部分（```json ... ```）を抽出する"""
+    match = re.search(r"```json\s*([\s\S]+?)\s*```", text)
+    if match:
+        return match.group(1).strip()
+    return text # マッチしない場合は元のテキストをそのまま返す
+
+def clean_raw_json(raw_json_str: str) -> str:
+    """不完全なJSON文字列から余分な文字を削除する"""
+    cleaned = raw_json_str.strip()
+    if cleaned.startswith("`"): cleaned = cleaned.lstrip("`")
+    if cleaned.endswith("`"): cleaned = cleaned.rstrip("`")
+    return cleaned
+
+def fix_indentation(json_string: str) -> str:
+    """JSON文字列のインデントを修正する"""
+    return json.dumps(json.loads(json_string), indent=2, ensure_ascii=False)
 
 def scrape_and_analyze_users_task(target_account: str, **kwargs):
     """ラッパー関数: ユーザー分析"""

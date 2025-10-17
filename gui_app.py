@@ -46,18 +46,26 @@ def start_container(docker: DockerClient, window):
         window.log_message("イメージをビルドし、コンテナを起動しています...")
         docker.compose.up(detach=True, build=True)
         
-        # APIサーバーが起動するのを待つ
-        for i in range(30): # 最大30秒待つ
+        # --- バックエンドの準備ができるまで接続を試行し続ける ---
+        max_retries = 45  # 最大試行回数 (約45秒)
+        retry_interval = 1  # 試行間隔 (秒)
+        logging.info(f"バックエンドの準備を待ちます... (最大{max_retries}秒)")
+        window.log_message("バックエンドの準備を待っています...")
+
+        for i in range(max_retries):
             try:
-                response = requests.get(f"{API_BASE_URL}/config", timeout=1)
+                #logging.info(f"バックエンドへの接続を試行中... ({i+1}/{max_retries})")
+                response = requests.get(f"{API_BASE_URL}/config", timeout=2)
                 if response.status_code == 200:
+                    logging.info("バックエンドへの接続に成功しました。")
                     window.log_message("バックエンドの準備ができました。")
                     window.on_backend_ready()
-                    return
-            except requests.exceptions.RequestException: pass
-            time.sleep(1)
-        logging.error("バックエンドの起動がタイムアウトしました。")
-        window.log_message("エラー: バックエンドの起動に失敗しました（タイムアウト）。")
+                    return # 成功したのでループを抜ける
+            except requests.exceptions.RequestException:
+                pass # 接続失敗時は何もせず、次のループへ
+            time.sleep(retry_interval) # 成功・失敗にかかわらず、次の試行まで待機する
+
+        raise TimeoutError(f"バックエンドの起動がタイムアウトしました ({max_retries}秒)。")
     except Exception as e:
         logging.error(f"コンテナの起動に失敗しました: {e}", exc_info=True)
         window.log_message(f"エラー: コンテナの起動に失敗しました。\n{e}")
@@ -86,7 +94,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.docker_client = docker_client
-        self.title("R-Engagement Controller")
+        self.title("GUI Docker Sample")
         self.geometry("500x550")
 
         # --- ウィジェットの作成 ---
@@ -147,7 +155,8 @@ class App(ctk.CTk):
     def refresh_task_list(self):
         """APIからタスクリストを取得してUIを更新する"""
         try:
-            res = requests.get(f"{API_BASE_URL}/schedules")
+            res = requests.get(f"{API_BASE_URL}/config-tasks")
+
             tasks = res.json()
             
             # 既存のボタンをクリア

@@ -11,15 +11,16 @@ from pathlib import Path
 
 # タスク定義を一元的にインポート
 from app.core.task_definitions import TASK_DEFINITIONS
-from app.core.database import get_error_products_in_last_24h
 from app.core.logging_config import LOG_FILE # ログファイルのパスをインポート
 from app.core.config_manager import get_config, save_config, SCREENSHOT_DIR
 from app.core.scheduler_utils import run_threaded, run_task_with_random_delay
 from datetime import date, timedelta
 
 
+KEYWORDS_FILE = "db/keywords.json"
 SCHEDULE_FILE = "db/schedules.json"
 SCHEDULE_PROFILES_DIR = "db/schedule_profiles"
+KEYWORD_PROFILES_DIR = "db/keyword_profiles"
 
 class TimeEntry(BaseModel):
     time: str
@@ -34,11 +35,28 @@ class ScheduleUpdateRequest(BaseModel):
 class ProfileNameRequest(BaseModel):
     profile_name: str
 
+class PriorityUpdateRequest(BaseModel):
+    priority: int
+
 class ConfigUpdateRequest(BaseModel):
     # すべてのフィールドをオプショナル（任意）に変更
     max_delay_minutes: int | None = None
     playwright_headless: bool | None = None
     procurement_method: str | None = None
+
+class JsonImportRequest(BaseModel):
+    products: list[dict]
+
+class BulkUpdateRequest(BaseModel):
+    product_ids: list[int]
+
+class BulkStatusUpdateRequest(BaseModel):
+    product_ids: list[int]
+    status: str
+
+class KeywordsUpdateRequest(BaseModel):
+    keywords_a: list[str]
+    keywords_b: list[str]
 
 
 # --- HTML Routes ---
@@ -65,6 +83,16 @@ async def read_chat(request: Request):
 async def read_system_config(request: Request):
     """システムコンフィグページを表示する"""
     return request.app.state.templates.TemplateResponse("config.html", {"request": request})
+
+@router.get("/inventory", response_class=HTMLResponse)
+async def read_inventory(request: Request):
+    """在庫確認ページを表示する"""
+    return request.app.state.templates.TemplateResponse("inventory.html", {"request": request})
+
+@router.get("/keywords", response_class=HTMLResponse)
+async def read_keywords_page(request: Request):
+    """キーワード管理ページを表示する"""
+    return request.app.state.templates.TemplateResponse("keywords.html", {"request": request})
 
 @router.get("/error-management", response_class=HTMLResponse)
 async def read_error_management(request: Request):
@@ -245,6 +273,57 @@ async def delete_schedule_profile(profile_name: str):
         logging.error(f"プロファイル '{profile_name}' の削除中にエラー: {e}")
         return JSONResponse(status_code=500, content={"status": "error", "message": "プロファイルの削除に失敗しました。"})
 
+@router.get("/api/keyword-profiles")
+async def get_keyword_profiles():
+    """保存されているキーワードプロファイルの一覧を返す"""
+    os.makedirs(KEYWORD_PROFILES_DIR, exist_ok=True)
+    profiles = [os.path.splitext(f)[0] for f in os.listdir(KEYWORD_PROFILES_DIR) if f.endswith(".json")]
+    return JSONResponse(content=sorted(profiles))
+
+@router.post("/api/keyword-profiles")
+async def save_keyword_profile(request: ProfileNameRequest):
+    """現在のキーワードを新しいプロファイルとして保存する"""
+    profile_name = request.profile_name.strip()
+    if not profile_name or not re.match(r'^[a-zA-Z0-9_.\-ぁ-んァ-ヶ一-龠々ー ]+$', profile_name) or "/" in profile_name or "\\" in profile_name:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "プロファイル名に使用できない文字が含まれています。"})
+
+    profile_path = os.path.join(KEYWORD_PROFILES_DIR, f"{profile_name}.json")
+    try:
+        if os.path.exists(KEYWORDS_FILE):
+            with open(KEYWORDS_FILE, "r") as f_src, open(profile_path, "w") as f_dst:
+                f_dst.write(f_src.read())
+            return JSONResponse(content={"status": "success", "message": f"プロファイル「{profile_name}」を保存しました。"})
+        else:
+            return JSONResponse(status_code=404, content={"status": "error", "message": "保存するキーワードファイルが見つかりません。"})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"status": "error", "message": f"プロファイルの保存に失敗しました: {e}"})
+
+@router.put("/api/keyword-profiles/{profile_name}")
+async def load_keyword_profile(profile_name: str):
+    """指定されたプロファイルを現在のキーワードとして読み込む"""
+    profile_path = os.path.join(KEYWORD_PROFILES_DIR, f"{profile_name}.json")
+    if not os.path.exists(profile_path):
+        return JSONResponse(status_code=404, content={"status": "error", "message": "プロファイルが見つかりません。"})
+
+    try:
+        with open(profile_path, "r") as f_src, open(KEYWORDS_FILE, "w") as f_dst:
+            f_dst.write(f_src.read())
+        return JSONResponse(content={"status": "success", "message": f"プロファイル「{profile_name}」を読み込みました。"})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"status": "error", "message": f"プロファイルの読み込みに失敗しました: {e}"})
+
+@router.delete("/api/keyword-profiles/{profile_name}")
+async def delete_keyword_profile(profile_name: str):
+    """指定されたキーワードプロファイルを削除する"""
+    profile_path = os.path.join(KEYWORD_PROFILES_DIR, f"{profile_name}.json")
+    if not os.path.exists(profile_path):
+        return JSONResponse(status_code=404, content={"status": "error", "message": "プロファイルが見つかりません。"})
+    try:
+        os.remove(profile_path)
+        return JSONResponse(content={"status": "success", "message": f"プロファイル「{profile_name}」を削除しました。"})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"status": "error", "message": f"プロファイルの削除に失敗しました: {e}"})
+
 @router.get("/api/config-tasks")
 async def get_config_tasks():
     """システムコンフィグ用のタスクリストをJSONで返す"""
@@ -265,12 +344,96 @@ async def read_config():
     """現在の設定をJSONで返す"""
     return JSONResponse(content=get_config())
 
+@router.get("/api/inventory")
+async def get_inventory():
+    """在庫商品（「投稿済」以外）のリストをJSONで返す"""
+    products = get_all_inventory_products()
+    # sqlite3.Rowは直接JSONシリアライズできないため、辞書のリストに変換
+    products_list = [dict(product) for product in products]
+    return JSONResponse(content=products_list)
+
 @router.get("/api/errors")
 async def get_error_products():
     """エラー商品（過去24時間）のリストをJSONで返す"""
     products = get_error_products_in_last_24h()
     # get_error_products_in_last_24h は既に辞書のリストを返す
     return JSONResponse(content=products)
+
+@router.get("/api/inventory/summary")
+async def get_inventory_summary():
+    """在庫商品のステータスごとの件数を返す"""
+    try:
+        summary = get_product_count_by_status()
+        return JSONResponse(content=summary)
+    except Exception as e:
+        logging.error(f"在庫サマリーの取得中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "サマリーの取得に失敗しました。"})
+
+@router.post("/api/inventory/{product_id}/complete")
+async def complete_inventory_item(product_id: int):
+    """指定された在庫商品を「投稿済」ステータスに更新する"""
+    try:
+        # データベースのステータスを更新
+        update_product_status(product_id, '投稿済')
+        return JSONResponse(content={"status": "success", "message": f"商品ID: {product_id} を「投稿済」に更新しました。"})
+    except Exception as e:
+        logging.error(f"商品ID: {product_id} のステータス更新中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "ステータスの更新に失敗しました。"})
+
+@router.delete("/api/inventory/{product_id}")
+async def delete_inventory_item(product_id: int):
+    """指定された在庫商品を削除する"""
+    try:
+        if delete_product(product_id):
+            return JSONResponse(content={"status": "success", "message": f"商品ID: {product_id} を削除しました。"})
+        else:
+            return JSONResponse(status_code=404, content={"status": "error", "message": "指定された商品が見つかりませんでした。"})
+    except Exception as e:
+        logging.error(f"商品ID: {product_id} の削除中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "サーバーエラーにより削除に失敗しました。"})
+
+@router.post("/api/inventory/{product_id}/post")
+async def post_inventory_item(product_id: int):
+    """指定された在庫商品を1件だけ投稿する"""
+    try:
+        # post_articleタスクを引数count=1, product_id=product_idで実行
+        run_threaded(run_posting, count=1, product_id=product_id)
+        return JSONResponse(content={"status": "success", "message": f"商品ID: {product_id} の投稿処理を開始しました。"})
+    except Exception as e:
+        logging.error(f"商品ID: {product_id} の投稿処理開始中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "投稿処理の開始に失敗しました。"})
+
+@router.post("/api/inventory/{product_id}/priority")
+async def update_priority(product_id: int, request: PriorityUpdateRequest):
+    """指定された商品の優先度を更新する"""
+    try:
+        update_product_priority(product_id, request.priority)
+        # 成功時はメッセージなしで200 OKを返す
+        return JSONResponse(content={"status": "success"})
+    except Exception as e:
+        logging.error(f"商品ID {product_id} の優先度更新中にエラー: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "優先度の更新に失敗しました。"})
+
+@router.post("/api/inventory/update-order")
+async def update_inventory_order(request: BulkUpdateRequest):
+    """在庫商品の表示順（優先度）を一括で更新する"""
+    try:
+        update_product_order(request.product_ids)
+        return JSONResponse(content={"status": "success", "message": "商品の順序を更新しました。"})
+    except Exception as e:
+        logging.error(f"商品順序の一括更新中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "順序の更新に失敗しました。"})
+
+
+@router.post("/api/inventory/bulk-complete")
+async def bulk_complete_inventory_items(request: BulkUpdateRequest):
+    """複数の在庫商品を一括で「投稿済」ステータスに更新する"""
+    try:
+        updated_count = update_status_for_multiple_products(request.product_ids, '投稿済')
+        return JSONResponse(content={"status": "success", "message": f"{updated_count}件の商品を「投稿済」に更新しました。"})
+    except Exception as e:
+        logging.error(f"商品の一括ステータス更新中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "一括更新に失敗しました。"})
 
 @router.get("/api/screenshots/{filename}")
 async def get_screenshot_file(filename: str):
@@ -298,6 +461,82 @@ async def delete_screenshot_file(filename: str):
     os.remove(file_path)
     logging.info(f"スクリーンショットを削除しました: {file_path}")
     return JSONResponse(content={"status": "success", "message": "ファイルを削除しました。"})
+
+@router.post("/api/inventory/bulk-delete")
+async def bulk_delete_inventory_items(request: BulkUpdateRequest):
+    """複数の在庫商品を一括で削除する"""
+    try:
+        deleted_count = delete_multiple_products(request.product_ids)
+        return JSONResponse(content={"status": "success", "message": f"{deleted_count}件の商品を削除しました。"})
+    except Exception as e:
+        logging.error(f"商品の一括削除中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "一括削除に失敗しました。"})
+
+@router.post("/api/products/bulk-status-update")
+async def bulk_status_update_products(request: BulkStatusUpdateRequest):
+    """複数の商品を一括で指定のステータスに更新する"""
+    try:
+        updated_count = update_status_for_multiple_products(request.product_ids, request.status)
+        return JSONResponse(content={"status": "success", "message": f"{updated_count}件の商品を「{request.status}」に更新しました。"})
+    except Exception as e:
+        logging.error(f"商品の一括ステータス更新中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "一括更新に失敗しました。"})
+
+@router.get("/api/keywords")
+async def get_keywords():
+    """キーワードをJSONファイルから読み込んで返す"""
+    try:
+        if os.path.exists(KEYWORDS_FILE):
+            with open(KEYWORDS_FILE, "r") as f:
+                keywords = json.load(f)
+            return JSONResponse(content=keywords)
+        else:
+            return JSONResponse(content={"keywords_a": [], "keywords_b": []})
+    except Exception as e:
+        logging.error(f"キーワードファイルの読み込みに失敗しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "キーワードの読み込みに失敗しました。"})
+
+@router.post("/api/keywords")
+async def save_keywords(request: KeywordsUpdateRequest):
+    """キーワードをJSONファイルに保存する"""
+    try:
+        with open(KEYWORDS_FILE, "w") as f:
+            json.dump(request.dict(), f, indent=4, ensure_ascii=False)
+        return JSONResponse(content={"status": "success", "message": "キーワードを保存しました。"})
+    except Exception as e:
+        logging.error(f"キーワードファイルの保存に失敗しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "キーワードの保存に失敗しました。"})
+
+
+@router.post("/api/import/json")
+async def import_from_json(request: JsonImportRequest):
+    """ブラウザから送信されたJSONデータを使って商品をインポートする"""
+    try:
+        items_to_import = request.products
+        if not items_to_import:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "インポートする商品がありません。"})
+        
+        # 共通のインポート処理関数を呼び出す
+        added_count, skipped_count = process_and_import_products(items_to_import)
+
+        # フローの起点となるタスクを実行
+        _run_task_internal("json-import-flow", is_part_of_flow=False)
+
+        return JSONResponse(content={"status": "success", "message": f"{len(items_to_import)}件中、{added_count}件の新規商品をインポートしました。\n続けてバックグラウンドで後続タスク（投稿URL取得など）を開始します。"})
+    except Exception as e:
+        logging.error(f"JSONからのインポート処理中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "インポート処理中にサーバーエラーが発生しました。"})
+
+@router.post("/api/products/delete-all")
+async def delete_all_products_endpoint():
+    """すべての商品データを削除する"""
+    try:
+        delete_all_products()
+        init_db() # テーブルをクリアした後、サンプルデータを再挿入するために呼び出す
+        return JSONResponse(content={"status": "success", "message": "すべての商品データを削除し、サンプルデータを再挿入しました。"})
+    except Exception as e:
+        logging.error(f"全商品データの削除中にエラーが発生しました: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "サーバーエラーにより削除に失敗しました。"})
 
 @router.post("/api/config")
 async def update_config(config_request: ConfigUpdateRequest):
@@ -336,7 +575,7 @@ async def update_schedule(update_request: ScheduleUpdateRequest):
                     schedule.every().day.at(entry.time).do(run_threaded, run_task_with_random_delay, **job_kwargs).tag(tag)
                 elif "flow" in definition:
                     # フロータスクの場合
-                    schedule.every().day.at(entry.time).do(run_threaded, _run_task_internal, tag=tag, **job_kwargs).tag(tag)
+                    schedule.every().day.at(entry.time).do(run_threaded, _run_task_internal, tag=tag, is_part_of_flow=False, **job_kwargs).tag(tag)
                 else:
                     logging.warning(f"タスク '{tag}' には実行可能な関数またはフローが定義されていません。")
 
@@ -357,15 +596,12 @@ async def update_schedule(update_request: ScheduleUpdateRequest):
     return {"status": "success", "message": f"Task '{tag}' schedule updated."}
 
 @router.post("/api/tasks/{tag}/run")
-async def run_task_now(tag: str, request: Request):
+async def run_task_now(tag: str):
     """
     指定されたタスクを即時実行する。
     フローの起点となるタスクとして実行される。
     """
-    # リクエストボディがあればJSONとして解析し、なければ空の辞書を使用
-    body = await request.json() if request.headers.get('content-type') == 'application/json' and await request.body() else {}
-    logging.info(f"APIリクエスト受信: /api/tasks/{tag}/run, 引数: {body}")
-    return _run_task_internal(tag, **body)
+    return _run_task_internal(tag, is_part_of_flow=False)
 
 @router.get("/api/logs", response_class=PlainTextResponse)
 async def get_logs():
@@ -382,36 +618,34 @@ async def get_logs():
         raise HTTPException(status_code=500, detail=f"ログの読み込みに失敗しました: {str(e)}")
 
 
-def _run_task_internal(tag: str, **kwargs):
+def _run_task_internal(tag: str, is_part_of_flow: bool, **kwargs):
     """
-    タスクまたはフローを実行する内部関数。
+    タスクを実行する内部関数。フローの一部かどうかもハンドリングする。
     :param tag: 実行するタスクのタグ
+    :param is_part_of_flow: この実行がフローの一部であるか
     :param kwargs: タスクに渡される追加の引数（例: count）
     """
     # スケジュールライブラリが内部的に渡す可能性のある引数を除外
     flow_run_kwargs = {k: v for k, v in kwargs.items() if k != 'job_func'}
 
-    logging.info(f"[_run_task_internal] 実行開始: tag={tag}, kwargs={flow_run_kwargs}")
+    logging.debug(f"[_run_task_internal] tag={tag}, is_part_of_flow={is_part_of_flow}, kwargs={flow_run_kwargs}")
 
     definition = TASK_DEFINITIONS.get(tag)
     if not definition:
         return JSONResponse(status_code=404, content={"status": "error", "message": f"Task '{tag}' not found."})
 
-    # "flow" キーがあれば、フローとして実行
+    # 新しい "flow" キーを優先的にチェック
     flow_definition = definition.get("flow")
-    if flow_definition:
+    if flow_definition and not is_part_of_flow:
         # 1. デフォルト引数をコピー
         flow_kwargs = definition.get("default_kwargs", {}).copy()
         # 2. スケジュール実行などから渡された引数で上書き
         flow_kwargs.update(flow_run_kwargs)
-        # 3. GUIなどから直接渡された引数でさらに上書き
-        flow_kwargs.update({k: v for k, v in kwargs.items() if v is not None and k != 'task_to_run'})
 
-        logging.info(f"--- フロー実行開始: 「{definition['name_ja']}」, 引数: {flow_kwargs} ---")
+        logging.info(f"--- 新フロー実行: 「{definition['name_ja']}」を開始します。 ---")
 
         def run_flow():
             # flow_definitionが文字列かリストか判定
-            last_task_result = None # 直前のタスクの結果を保持する変数
             if isinstance(flow_definition, str):
                 tasks_in_flow = [(task.strip(), {}) for task in flow_definition.split('|')]
             else: # リスト形式の場合
@@ -420,30 +654,21 @@ def _run_task_internal(tag: str, **kwargs):
             for i, (sub_task_id, sub_task_args) in enumerate(tasks_in_flow):
                 if sub_task_id in TASK_DEFINITIONS:
                     sub_task_def = TASK_DEFINITIONS[sub_task_id]
-                    logging.info(f"  フロー内のタスク実行 ({i+1}/{len(tasks_in_flow)}): 「{sub_task_def['name_ja']}」")
+                    logging.info(f"  フロー実行中 ({i+1}/{len(tasks_in_flow)}): 「{sub_task_def['name_ja']}」")
                     sub_task_func = sub_task_def["function"]
                     
                     # 引数を解決
                     final_kwargs = sub_task_def.get("default_kwargs", {}).copy()
-                    # 1. フロー引数をキーワードで置換
                     for key, value in sub_task_args.items():
+                        # フロー引数をキーワードで置換
                         if value == "flow_count":
                             final_kwargs[key] = flow_kwargs.get('count')
                         elif value == "flow_target_account":
                             final_kwargs[key] = flow_kwargs.get('target_account')
                         # TODO: 他のフロー引数が必要な場合はここに追加
-                        else:
-                            final_kwargs[key] = value # 通常の引数を設定
-
-                    # 2. 直前のタスクの結果をキーワード引数として渡す
-                    #    generate-thank-you-messageタスクは users_data を必要とする
-                    if sub_task_id == "generate-thank-you-message" and last_task_result is not None:
-                        final_kwargs['users_data'] = last_task_result
-                        logging.info(f"    -> 直前のタスク結果 ({len(last_task_result)}件のユーザーデータ) を引数 'users_data' に設定しました。")
                     
                     try:
                         task_result = sub_task_func(**final_kwargs)
-                        last_task_result = task_result # 実行結果を保存
                         if task_result is False: # 明示的にFalseの場合のみ失敗とみなす
                             logging.error(f"フロー内のタスク「{sub_task_def['name_ja']}」が失敗しました。フローを中断します。")
                             break
@@ -455,15 +680,22 @@ def _run_task_internal(tag: str, **kwargs):
                     logging.error(f"フロー内のタスク「{sub_task_id}」が見つかりません。フローを中断します。")
                     break
             else: # ループが正常に完了した場合
-                logging.info(f"--- フロー実行完了: 「{definition['name_ja']}」が正常に完了しました。 ---")
+                logging.info(f"--- 新フロー実行: 「{definition['name_ja']}」が正常に完了しました。 ---")
         
         run_threaded(run_flow)
         return {"status": "success", "message": f"タスクフロー「{definition['name_ja']}」(件数: {flow_kwargs.get('count')})の実行を開始しました。"}
 
-    # フローではない単一タスクの実行
-    task_func = definition.get("function")
-    if not task_func:
-        return JSONResponse(status_code=400, content={"status": "error", "message": f"Task '{tag}' is a flow but was called as a single task, or has no function."})
+    def task_wrapper(**kwargs):
+        """タスク実行後に後続タスクを呼び出すラッパー関数"""
+        task_func = definition["function"]
+        # タスクを実行し、その戻り値を取得
+        result = task_func(**kwargs)
+        # 従来の "on_success" フロー (resultがTrueの場合のみ実行)
+        if not is_part_of_flow and "on_success" in definition and result is True:
+            next_task_tag = definition["on_success"]
+            logging.info(f"--- 従来フロー実行: 「{definition['name_ja']}」が完了。次のタスク「{TASK_DEFINITIONS[next_task_tag]['name_ja']}」を実行します。 ---")
+            _run_task_internal(next_task_tag, is_part_of_flow=True, **kwargs) # 引数を引き継ぐ
+        return result
 
     # 結果を待って返すタイプのタスク
     if tag in ["check-login-status", "save-auth-state", "test-check-login-status", "test-save-auth-state"]:
@@ -471,6 +703,7 @@ def _run_task_internal(tag: str, **kwargs):
         timeout = 310 if "save-auth-state" in tag else 60
 
         # task_wrapperは後続タスクを呼び出す可能性があるため、直接タスク関数を呼び出す
+        task_func = definition["function"]
         job_thread, result_container = run_threaded(task_func, **kwargs)
         job_thread.join(timeout=timeout) # タスクに応じた時間待つ
         if job_thread.is_alive():
@@ -493,7 +726,7 @@ def _run_task_internal(tag: str, **kwargs):
     # 1. デフォルト引数を取得, 2. 実行時引数で上書き
     final_kwargs = definition.get("default_kwargs", {}).copy() 
     final_kwargs.update(kwargs)
-    run_threaded(task_func, **final_kwargs) 
+    job_thread, result_container = run_threaded(task_wrapper, **final_kwargs) 
 
     message = f"タスク「{definition['name_ja']}」の実行を開始しました。"
     logging.info(f"APIレスポンス (タスク: {tag}): {message}")

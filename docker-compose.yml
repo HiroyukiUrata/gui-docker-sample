@@ -1,15 +1,15 @@
+name: gui-docker-sample
 services:
-  r_engagement:
+  app:
     build:
       context: . # Dockerfileがあるディレクトリを指す
       dockerfile: Dockerfile
-    container_name: r_engagement
+    container_name: gui-docker-sample-app
     environment:
-      - COMPOSE_PROJECT_NAME=r-engagement
       - TZ=Asia/Tokyo
     ports:
       - "8001:8001"
-      - "5901:5900" # VNC用にポート5901を開放
+      - "5901:5900" # VNC用にポートを開放 (ホストの5901 -> コンテナの5900)
     volumes:
       # データを永続化するためのボリューム設定
       - ./db:/app/db # データベース、スケジュール、プロファイルなどを永続化
