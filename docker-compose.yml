@@ -1,0 +1,18 @@
+services:
+  r_engagement:
+    build:
+      context: . # Dockerfileがあるディレクトリを指す
+      dockerfile: Dockerfile
+    container_name: r_engagement
+    environment:
+      - COMPOSE_PROJECT_NAME=r-engagement
+      - TZ=Asia/Tokyo
+    ports:
+      - "8001:8001"
+      - "5901:5900" # VNC用にポート5901を開放
+    volumes:
+      # データを永続化するためのボリューム設定
+      - ./db:/app/db # データベース、スケジュール、プロファイルなどを永続化
+      - ./logs:/app/logs # ログファイルを永続化
+    # コンテナが異常終了した場合に自動で再起動する設定
+    restart: unless-stopped

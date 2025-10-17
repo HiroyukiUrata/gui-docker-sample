@@ -1,0 +1,4 @@
+--extra-index-url https://PySimpleGUI.net/install PySimpleGUI==4.60.5
+customtkinter
+requests
+python-on-whales
